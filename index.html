@@ -716,292 +716,664 @@ function startLetter() {
 <script type="module">
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js";
 
-/* ====== APNI 21 PHOTOS YAHAN DAALO (2007 -> 2027) ====== */
-const PHOTOS = [
-  "", "", "", "", "", "", "",   // 2007-2013
-  "", "", "", "", "", "", "",   // 2014-2020
-  "", "", "", "", "", "", ""    // 2021-2027
-];
-/* ======================================================== */
+let scene,camera,renderer,root,knife,clock,raycaster,pointer;
+let candleGroup,flame,flameLight;
+let wholeCakeGroup,cutCakeGroup,sliceGroup,cakeContainer;
+let cakeGestureStart=null;
+let initialized=false,cutting=false,cutDone=false;
+let candleLit=true,blowing=false,flameLevel=1;
+let resizeObserver,animationId;
+let smoke=[];
+let sliceBaseH=0,lastW=0,lastH=0;
+const baseFov=36;
 
-/* ---- setup: style + stage ---- */
-const st=document.createElement("style");
-st.textContent=`
-#stage5{position:fixed;inset:0;width:100%;z-index:50;padding:0;
-  background:radial-gradient(ellipse at 15% 15%,rgba(133,76,178,.27),transparent 42%),
-  radial-gradient(ellipse at 85% 75%,rgba(191,73,142,.2),transparent 42%),
-  linear-gradient(135deg,#100b1c 0%,#1b1029 48%,#100b1d 100%);}
-#journey3d{position:absolute;inset:0;overflow:hidden}
-#journey3d canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
-#journeyBtn{display:block;margin:26px auto 0;opacity:0;pointer-events:none;transition:opacity .8s,transform .25s,box-shadow .25s,filter .25s}
-#journeyBtn.show{opacity:1;pointer-events:auto}`;
-document.head.appendChild(st);
+const R=1.48;
+const wedgeAngle=.68;
+const halfWedge=wedgeAngle/2;
+const dripHeights=Array.from({length:24},(_,i)=>.12+((i*37)%14)/100);
 
-const sec=document.createElement("section");
-sec.className="stage"; sec.id="stage5";
-sec.innerHTML='<div id="journey3d"></div>';
-document.querySelector("main.page").appendChild(sec);
-
-const origGoTo=window.goTo;
-window.goTo=function(n){
-  origGoTo(n);
-  if(n===5) setTimeout(()=>window.initJourney(),100);
+const mat={
+   sponge:new THREE.MeshStandardMaterial({color:0x9a4d69,roughness:.75}),
+   sponge2:new THREE.MeshStandardMaterial({color:0xc27a8f,roughness:.7}),
+   cream:new THREE.MeshStandardMaterial({color:0xffd6e7,roughness:.34}),
+   icing:new THREE.MeshStandardMaterial({color:0xffe6f0,roughness:.28}),
+   plate:new THREE.MeshStandardMaterial({color:0xe8d8f2,metalness:.18,roughness:.3}),
+   gold:new THREE.MeshStandardMaterial({color:0xe9bb77,metalness:.65,roughness:.28}),
+   chocolate:new THREE.MeshStandardMaterial({color:0x613047,roughness:.42}),
+   strawberry:new THREE.MeshStandardMaterial({color:0xe84968,roughness:.3}),
+   leaf:new THREE.MeshStandardMaterial({color:0x579d69,roughness:.7}),
+   candle:new THREE.MeshStandardMaterial({color:0xfff0d7,roughness:.5})
 };
 
-/* ---- letter ke end me button ---- */
-let triggered=false;
-function startJourney(){
-  if(triggered) return;
-  triggered=true;
-  window.goTo(5);
-}
-const card=document.querySelector(".letter-card");
-const jb=document.createElement("button");
-jb.id="journeyBtn"; jb.className="primary-btn";
-jb.textContent="⏳ Memories ka safar shuru karo ✨";
-jb.addEventListener("click",startJourney);
-card.appendChild(jb);
-
-const sign=document.getElementById("letterSignoff");
-new MutationObserver(()=>{
-  if(sign.classList.contains("show")&&!jb.classList.contains("show")){
-    jb.classList.add("show");
-    setTimeout(()=>jb.scrollIntoView({behavior:"smooth",block:"center"}),500);
-    setTimeout(startJourney,12000);       // fallback: khud chal padega
-  }
-}).observe(sign,{attributes:true,attributeFilter:["class"]});
-
-/* ---- journey config ---- */
-const N=21, DX=10000, DY=6500, AMP=DY/2, FOV=50;
-const FW=5200, FH=3900;                  // fixed photo size (world units)
-const PAD=130, LBL_W=2200, LBL_H=660;
-const LBL_Y=-(FH/2+PAD+120+LBL_H/2);     // tag niche
-const TOP=FH/2+PAD, BOT=LBL_Y-LBL_H/2;
-const SPAN=TOP-BOT, OFF=(TOP+BOT)/2;     // poora card (photo+tag) ka center
-const MOVE=5.2, DWELL=2.1, FIRST=2.5;    // seconds (thoda tez)
-const MINSC=0.5;                         // path pe chhoti image ka scale
-const WIRE_Z=-700;                       // wire card ke peeche
-
-const ny=i=>i%2===0?AMP:-AMP;            // 2007 = crest, phir trough, crest...
-const node=i=>new THREE.Vector3(i*DX,ny(i),0);
-const pp=(i,s)=>new THREE.Vector3(i*DX+s*DX, ny(i)+(ny(i+1)-ny(i))*(1-Math.cos(Math.PI*s))/2, 0);
-
-let built=false, renderer, scene, camera, camD=7000, raf=0, last=0;
-let seg=0, phase="dwell", tm=0;
-const cards=[];
-
-/* ---- textures ---- */
-function makePhotoTex(year,src){
-  const c=document.createElement("canvas"); c.width=1400; c.height=1050;
-  const g=c.getContext("2d");
-  const gr=g.createLinearGradient(0,0,1400,1050);
-  gr.addColorStop(0,"#ff9bce"); gr.addColorStop(1,"#b69aff");
-  g.fillStyle=gr; g.fillRect(0,0,1400,1050);
-  g.fillStyle="#fff8ff"; g.textAlign="center";
-  g.font="700 300px Overpass, sans-serif"; g.fillText(year,700,560);
-  g.font="130px sans-serif"; g.fillText("💖",700,780);
-  const t=new THREE.CanvasTexture(c);
-  t.colorSpace=THREE.SRGBColorSpace; t.anisotropy=4;
-  if(src){
-    const im=new Image(); im.crossOrigin="anonymous";
-    im.onload=()=>{
-      const r=Math.max(1400/im.width,1050/im.height), w=im.width*r, h=im.height*r;
-      g.drawImage(im,(1400-w)/2,(1050-h)/2,w,h); t.needsUpdate=true;
-    };
-    im.src=src;
-  }
-  return t;
-}
-function makeLabelTex(text){
-  const c=document.createElement("canvas"); c.width=800; c.height=240;
-  const g=c.getContext("2d");
-  const gr=g.createLinearGradient(0,0,800,0);
-  gr.addColorStop(0,"#d95b9f"); gr.addColorStop(1,"#9869d9");
-  g.fillStyle=gr; g.beginPath();
-  if(g.roundRect) g.roundRect(10,10,780,220,110); else g.rect(10,10,780,220);
-  g.fill();
-  g.strokeStyle="rgba(255,255,255,.45)"; g.lineWidth=5; g.stroke();
-  g.fillStyle="#fff8ff"; g.textAlign="center"; g.textBaseline="middle";
-  g.font='140px Mogra, Overpass, sans-serif'; g.fillText(text,400,128);
-  const t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace; return t;
+function mesh(geometry,material,parent,position=[0,0,0]) {
+   const m=new THREE.Mesh(geometry,material);
+   m.position.set(...position);
+   m.castShadow=true;
+   m.receiveShadow=true;
+   parent.add(m);
+   return m;
 }
 
-/* ---- fireworks (background, 2D canvas) ---- */
-let fw,fctx,fwW=0,fwH=0,fwDpr=1,rockets=[],sparks=[],nextLaunch=0;
-const FWC=["#ffd37c","#ff83bd","#d5b2ff","#fff1c6","#ff9bce","#9ad7ff"];
-function fwResize(){
-  fwDpr=Math.min(devicePixelRatio||1,1.5);
-  fwW=innerWidth; fwH=innerHeight;
-  fw.width=fwW*fwDpr; fw.height=fwH*fwDpr;
-  fctx.setTransform(fwDpr,0,0,fwDpr,0,0);
-}
-function launch(){
-  rockets.push({
-    x:fwW*(.08+Math.random()*.84), y:fwH+10,
-    vx:(Math.random()-.5)*60, vy:-fwH*(.85+Math.random()*.3),
-    ty:fwH*(.1+Math.random()*.38),
-    c:FWC[Math.floor(Math.random()*FWC.length)]
-  });
-}
-function explode(r){
-  const n=fwW<600?38:64, base=70+Math.random()*90;
-  for(let i=0;i<n;i++){
-    const a=Math.PI*2*i/n+(Math.random()-.5)*.1;
-    const sp=base*(.55+Math.random()*.55);
-    sparks.push({x:r.x,y:r.y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,
-      life:0,max:1.2+Math.random()*.7,c:i%5===0?"#fff1c6":r.c});
-  }
-  if(sparks.length>900) sparks.splice(0,sparks.length-900);
-}
-function fwStep(dt,now){
-  if(now>nextLaunch){ launch(); if(Math.random()<.4) launch(); nextLaunch=now+(fwW<600?900:650)+Math.random()*600; }
-  fctx.globalCompositeOperation="destination-out";
-  fctx.fillStyle="rgba(0,0,0,.2)";
-  fctx.fillRect(0,0,fwW,fwH);
-  fctx.globalCompositeOperation="lighter";
-  for(let i=rockets.length-1;i>=0;i--){
-    const r=rockets[i];
-    r.x+=r.vx*dt; r.y+=r.vy*dt;
-    fctx.globalAlpha=1; fctx.fillStyle=r.c;
-    fctx.beginPath(); fctx.arc(r.x,r.y,2.2,0,6.283); fctx.fill();
-    if(r.y<=r.ty){ explode(r); rockets.splice(i,1); }
-  }
-  for(let i=sparks.length-1;i>=0;i--){
-    const s=sparks[i];
-    s.life+=dt;
-    if(s.life>=s.max){ sparks.splice(i,1); continue; }
-    s.vy+=90*dt; s.vx*=.985; s.vy*=.985;
-    s.x+=s.vx*dt; s.y+=s.vy*dt;
-    const k=1-s.life/s.max;
-    fctx.globalAlpha=k; fctx.fillStyle=s.c;
-    fctx.beginPath(); fctx.arc(s.x,s.y,1+1.8*k,0,6.283); fctx.fill();
-  }
-  fctx.globalAlpha=1;
+function makeCylinder(parent,rt,rb,height,material,y,thetaStart=0,thetaLength=Math.PI*2) {
+   const geometry=new THREE.CylinderGeometry(rt,rb,height,128,1,false,thetaStart,thetaLength);
+   return mesh(geometry,material,parent,[0,y,0]);
 }
 
-/* ---- scene ---- */
-function build(){
-  const box=document.getElementById("journey3d");
+function makePlate(parent) {
+   makeCylinder(parent,1.82,1.9,.13,mat.plate,-.12);
+   makeCylinder(parent,1.7,1.76,.06,mat.gold,-.035);
+}
 
-  fw=document.createElement("canvas");
-  fctx=fw.getContext("2d");
-  box.appendChild(fw);
+/* Is this decoration angle (x=cos a, z=sin a) inside the wedge that gets cut out? */
+function inWedge(a) {
+   let d=Math.abs(a-Math.PI/2)%(Math.PI*2);
+   if(d>Math.PI) d=Math.PI*2-d;
+   return d<halfWedge+.08;
+}
 
-  scene=new THREE.Scene();
-  camera=new THREE.PerspectiveCamera(FOV,1,100,300000);
-  renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});
-  renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.5));
-  renderer.outputColorSpace=THREE.SRGBColorSpace;
-  box.appendChild(renderer.domElement);
+/* Same decorations everywhere: whole cake, cut cake and slice all use this,
+    so the design never changes after cutting. `want(a)` picks which angles. */
+function decorate(parent,want) {
+   for(let i=0;i<24;i++) {
+     const a=i/24*Math.PI*2;
+     if(!want(a)) continue;
 
-  /* wave route: card ke peeche (z negative) */
-  const pts=[];
-  for(let i=0;i<N-1;i++){
-    for(let k=0;k<=40;k++){
-      if(k===40&&i<N-2) continue;
-      const p=pp(i,k/40); p.z=WIRE_Z; pts.push(p);
+     const h=dripHeights[i];
+     const drip=mesh(
+       new THREE.SphereGeometry(.105,20,16),mat.cream,parent,
+       [Math.cos(a)*(R+.012),1.16-h*.42,Math.sin(a)*(R+.012)]
+     );
+     drip.scale.set(.75,h/.105,.75);
+
+     mesh(
+       new THREE.SphereGeometry(.09,18,14),mat.icing,parent,
+       [Math.cos(a)*(R-.12),1.34,Math.sin(a)*(R-.12)]
+     );
+   }
+
+   for(let i=0;i<8;i++) {
+     const a=i/8*Math.PI*2+.2;
+     if(!want(a)) continue;
+     mesh(
+       new THREE.SphereGeometry(.045,14,10),mat.chocolate,parent,
+       [Math.cos(a)*1.12,1.37,Math.sin(a)*1.12]
+     );
+   }
+
+   for(let i=0;i<5;i++) {
+      const a=i/5*Math.PI*2+.2;
+      if(!want(a)) continue;
+      const cherry=mesh(
+        new THREE.SphereGeometry(.10,24,20),mat.strawberry,parent,
+        [Math.cos(a)*.85,1.51,Math.sin(a)*.85]
+      );
+      cherry.scale.set(.82,1.08,.82);
+      for(let j=0;j<4;j++) {
+        const leaf=mesh(
+          new THREE.SphereGeometry(.04,12,10),mat.leaf,parent,
+          [Math.cos(a)*.85+Math.cos(j*1.57)*.05,1.69,Math.sin(a)*.85+Math.sin(j*1.57)*.05]
+        );
+        leaf.scale.set(1.1,.3,.65);
+      }
     }
-  }
-  const curve=new THREE.CatmullRomCurve3(pts,false,"centripetal");
-  scene.add(new THREE.Mesh(
-    new THREE.TubeGeometry(curve,2400,75,8,false),
-    new THREE.MeshBasicMaterial({color:0xff83bd})));
-  const glowTube=new THREE.Mesh(
-    new THREE.TubeGeometry(curve,1200,230,8,false),
-    new THREE.MeshBasicMaterial({color:0xb69aff,transparent:true,opacity:.16,depthWrite:false}));
-  scene.add(glowTube);
+ }
+function createWholeCake() {
+   wholeCakeGroup=new THREE.Group();
+   root.add(wholeCakeGroup);
 
-  /* cards: har ek exactly crest/trough pe */
-  for(let i=0;i<N;i++){
-    const p=node(i), year=2007+i;
-    const grp=new THREE.Group();
-    grp.position.set(p.x,p.y,0);
+   makePlate(wholeCakeGroup);
+   makeCylinder(wholeCakeGroup,R,R,.56,mat.sponge,.31);
+   makeCylinder(wholeCakeGroup,R,R,.54,mat.sponge2,.86);
+   makeCylinder(wholeCakeGroup,R+.025,R+.025,.12,mat.cream,.59);
+   makeCylinder(wholeCakeGroup,R+.035,R+.035,.13,mat.icing,1.19);
+   makeCylinder(wholeCakeGroup,R+.02,R+.02,.055,mat.icing,1.28);
 
-    const glow=new THREE.Mesh(new THREE.PlaneGeometry(FW+900,FH+900),
-      new THREE.MeshBasicMaterial({color:0xff83bd,transparent:true,opacity:.22,depthWrite:false}));
-    glow.position.z=-40; grp.add(glow);
-
-    const frame=new THREE.Mesh(new THREE.PlaneGeometry(FW+PAD*2,FH+PAD*2),
-      new THREE.MeshBasicMaterial({color:0xfff8ff}));
-    frame.position.z=0; grp.add(frame);
-
-    const photo=new THREE.Mesh(new THREE.PlaneGeometry(FW,FH),
-      new THREE.MeshBasicMaterial({map:makePhotoTex(year,PHOTOS[i])}));
-    photo.position.z=10; grp.add(photo);
-
-    const label=new THREE.Mesh(new THREE.PlaneGeometry(LBL_W,LBL_H),
-      new THREE.MeshBasicMaterial({map:makeLabelTex(String(year)),transparent:true}));
-    label.position.set(0,LBL_Y,20); grp.add(label);
-
-    /* group ka origin = photo center, isliye scale karne par image apni jagah (peak/trough) pe hi rehti hai */
-    scene.add(grp); cards.push(grp);
-  }
-
-  addEventListener("resize",resize);
-  resize();
+   decorate(wholeCakeGroup,()=>true);
 }
 
-function resize(){
-  if(!renderer) return;
-  const w=innerWidth,h=innerHeight,a=w/h;
-  renderer.setSize(w,h);
-  fwResize();
-  camera.aspect=a;
-  const visH=Math.max(SPAN/0.84,(FW+PAD*2)/(0.9*a));   // poora card + tag screen me fit
-  camD=visH/(2*Math.tan(THREE.MathUtils.degToRad(FOV/2)));
-  camera.updateProjectionMatrix();
+/* The candle lives outside both cake groups, so it survives the swap. */
+function createCandle() {
+   candleGroup=new THREE.Group();
+   root.add(candleGroup);
+
+   mesh(new THREE.CylinderGeometry(.055,.06,.57,24),mat.candle,candleGroup,[0,1.68,0]);
+
+   for(let i=0;i<5;i++) {
+     const stripe=mesh(
+       new THREE.TorusGeometry(.056,.009,8,28),
+       new THREE.MeshStandardMaterial({color:0xf28bb9}),
+       candleGroup,[0,1.48+i*.095,0]
+     );
+     stripe.rotation.x=Math.PI/2;
+   }
+
+   mesh(new THREE.CylinderGeometry(.012,.012,.09,8),mat.chocolate,candleGroup,[0,1.99,0]);
+
+   flame=mesh(
+     new THREE.SphereGeometry(.095,20,20),
+     new THREE.MeshBasicMaterial({color:0xffbd55}),
+     candleGroup,[0,2.11,0]
+   );
+   flame.scale.set(.68,1.6,.68);
+
+   flameLight=new THREE.PointLight(0xffa53f,3,3);
+   flameLight.position.set(0,2.1,0);
+   candleGroup.add(flameLight);
 }
 
-const smoother=t=>t*t*t*(t*(6*t-15)+10);
-
-function step(dt){
-  tm+=dt;
-  if(phase==="dwell"){
-    if(seg>=N-1) return;
-    if(tm>=(seg===0?FIRST:DWELL)){phase="move";tm=0;}
-  } else if(tm>=MOVE){seg++;phase="dwell";tm=0;}
+function addRadialCutFace(parent,angle,radius,y,height,material) {
+   const face=mesh(
+     new THREE.BoxGeometry(.028,height,radius),material,parent,
+     [Math.sin(angle)*radius*.5,y,Math.cos(angle)*radius*.5]
+   );
+   face.rotation.y=angle;
+   return face;
 }
 
-function placeCamera(){
-  let p,tilt=0;
-  if(phase==="dwell"||seg>=N-1){ p=node(seg); }
-  else{
-    const s=smoother(Math.min(tm/MOVE,1));
-    p=pp(seg,s);
-    const slope=((ny(seg+1)-ny(seg))*Math.PI/2*Math.sin(Math.PI*s))/DX;
-    tilt=-Math.atan(slope)*0.1;
-  }
-  camera.position.set(p.x,p.y+OFF,camD);
-  camera.lookAt(p.x,p.y+OFF,0);
-  camera.rotation.z=tilt;
+function makeWedgeLayer(parent,radius,height,material,centerY) {
+   const shape=new THREE.Shape();
+   const start=-halfWedge;
+   const end=halfWedge;
+   shape.moveTo(0,0);
+   shape.lineTo(Math.sin(start)*radius,Math.cos(start)*radius);
+   shape.absarc(0,0,radius,Math.PI/2-start,Math.PI/2-end,true);
+   shape.lineTo(0,0);
 
-  /* path pe chhoti, focus me aate hi thodi badi */
-  for(let i=0;i<N;i++){
-    const d=Math.abs(p.x-i*DX);
-    let t=Math.min(Math.max((d-1200)/4300,0),1);
-    t=t*t*(3-2*t);
-    cards[i].scale.setScalar(1-(1-MINSC)*t);
-  }
+   const geometry=new THREE.ExtrudeGeometry(shape,{
+     depth:height,bevelEnabled:false,curveSegments:64,steps:1
+   });
+   geometry.rotateX(Math.PI/2);
+   const solidMaterial=material.clone();
+   solidMaterial.side=THREE.DoubleSide;
+   return mesh(geometry,solidMaterial,parent,[0,centerY+height/2,0]);
 }
 
-function loop(now){
-  if(!sec.classList.contains("active")){raf=0;return;}
-  raf=requestAnimationFrame(loop);
-  const dt=Math.min((now-last)/1000||0,.05); last=now;
-  step(dt); placeCamera();
-  fwStep(dt,now);
-  renderer.render(scene,camera);
+function createCutCake() {
+   cutCakeGroup=new THREE.Group();
+   root.add(cutCakeGroup);
+
+   makePlate(cutCakeGroup);
+
+   const start=halfWedge;
+   const length=Math.PI*2-wedgeAngle;
+
+   makeCylinder(cutCakeGroup,R,R,.56,mat.sponge,.31,start,length);
+   makeCylinder(cutCakeGroup,R,R,.54,mat.sponge2,.86,start,length);
+   makeCylinder(cutCakeGroup,R+.025,R+.025,.12,mat.cream,.59,start,length);
+   makeCylinder(cutCakeGroup,R+.035,R+.035,.13,mat.icing,1.19,start,length);
+   makeCylinder(cutCakeGroup,R+.02,R+.02,.055,mat.icing,1.28,start,length);
+
+   for(const angle of [-halfWedge,halfWedge]) {
+     addRadialCutFace(cutCakeGroup,angle,R,.31,.56,mat.sponge);
+     addRadialCutFace(cutCakeGroup,angle,R,.86,.54,mat.sponge2);
+     addRadialCutFace(cutCakeGroup,angle,R,.59,.12,mat.cream);
+     addRadialCutFace(cutCakeGroup,angle,R,1.19,.13,mat.icing);
+     addRadialCutFace(cutCakeGroup,angle,R,1.28,.055,mat.icing);
+   }
+
+   // identical decorations to the whole cake, minus the ones on the removed wedge
+   decorate(cutCakeGroup,a=>!inWedge(a));
 }
 
-window.initJourney=function(){
-  if(!built){
-    built=true;
-    (document.fonts&&document.fonts.load?document.fonts.load("140px Mogra"):Promise.resolve())
-      .catch(()=>{})
-      .then(()=>{ try{build();}catch(e){console.error(e);} })
-      .then(()=>{ last=performance.now(); if(!raf) raf=requestAnimationFrame(loop); });
-  } else if(!raf){ last=performance.now(); raf=requestAnimationFrame(loop); }
+function createSlice() {
+   sliceGroup=new THREE.Group();
+   root.add(sliceGroup);
+
+   makeWedgeLayer(sliceGroup,R,.56,mat.sponge,.31);
+   makeWedgeLayer(sliceGroup,R,.54,mat.sponge2,.86);
+   makeWedgeLayer(sliceGroup,R+.025,.12,mat.cream,.59);
+   makeWedgeLayer(sliceGroup,R+.035,.13,mat.icing,1.19);
+   makeWedgeLayer(sliceGroup,R+.02,.055,mat.icing,1.28);
+
+   // the decorations that were on this part of the cake travel with the slice
+   decorate(sliceGroup,inWedge);
+
+   sliceGroup.visible=false;
+}
+
+function createKnife() {
+   knife=new THREE.Group();
+
+   const steel=new THREE.MeshStandardMaterial({color:0xdfe3ed,metalness:.94,roughness:.16});
+   const handleMat=new THREE.MeshStandardMaterial({color:0x59334c,roughness:.4});
+
+   mesh(new THREE.BoxGeometry(.055,.72,.23),steel,knife,[0,-.25,0]);
+   mesh(
+     new THREE.BoxGeometry(.012,.68,.24),
+     new THREE.MeshStandardMaterial({color:0xffffff,metalness:.95,roughness:.12}),
+     knife,[.034,-.25,0]
+   );
+   mesh(new THREE.CylinderGeometry(.055,.06,.43,20),handleMat,knife,[0,.34,0]);
+   mesh(new THREE.BoxGeometry(.17,.055,.13),mat.gold,knife,[0,.02,0]);
+
+   knife.visible=false;
+   root.add(knife);
+}
+
+function initScene() {
+   cakeContainer=document.getElementById("cake3d");
+
+   scene=new THREE.Scene();
+
+   camera=new THREE.PerspectiveCamera(
+     36,cakeContainer.clientWidth/cakeContainer.clientHeight,.1,100
+   );
+   camera.position.set(4.25,3.75,6.35);
+   camera.lookAt(0,1.02,0);
+   raycaster=new THREE.Raycaster();
+   pointer=new THREE.Vector2();
+
+   const touchDevice=window.matchMedia("(pointer: coarse)").matches;
+    renderer=new THREE.WebGLRenderer({alpha:true,antialias:!touchDevice,powerPreference:"high-performance"});
+   renderer.setPixelRatio(Math.min(devicePixelRatio||1,touchDevice?1.35:2));
+   renderer.setSize(cakeContainer.clientWidth,cakeContainer.clientHeight);
+   renderer.shadowMap.enabled=true;
+   renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+   renderer.outputColorSpace=THREE.SRGBColorSpace;
+   renderer.toneMapping=THREE.ACESFilmicToneMapping;
+   renderer.toneMappingExposure=1.2;
+   cakeContainer.appendChild(renderer.domElement);
+
+   scene.add(new THREE.AmbientLight(0xffd9ed,1.5));
+
+   const key=new THREE.DirectionalLight(0xffe3f2,3.2);
+   key.position.set(-3,7,5);
+   key.castShadow=true;
+   key.shadow.mapSize.set(touchDevice?512:1024,touchDevice?512:1024);
+   scene.add(key);
+
+   const pink=new THREE.PointLight(0xff6eb8,35,9);
+   pink.position.set(3,2.5,-2);
+   scene.add(pink);
+
+   const purple=new THREE.PointLight(0x9e83ff,25,10);
+   purple.position.set(-4,2,1);
+   scene.add(purple);
+
+   root=new THREE.Group();
+   scene.add(root);
+
+   createWholeCake();
+   createCutCake();
+   cutCakeGroup.visible=false;
+   createSlice();
+   createCandle();
+   createKnife();
+   renderer.domElement.style.touchAction="pan-y";
+   renderer.domElement.addEventListener("pointerdown",handleCakePointerDown);
+    renderer.domElement.addEventListener("pointerup",handleCakePointerUp);
+    renderer.domElement.addEventListener("pointercancel",()=>{cakeGestureStart=null;});
+   renderer.domElement.addEventListener("pointermove",updateCandleCursor);
+   renderer.domElement.addEventListener("pointerleave",()=>{renderer.domElement.style.cursor="default";});
+
+   clock=new THREE.Clock();
+
+   resizeObserver=new ResizeObserver(resize);
+   resizeObserver.observe(cakeContainer);
+
+   animate();
+}
+
+function setSceneRay(event) {
+   if(!renderer||!camera||!raycaster||!pointer) return false;
+   const rect=renderer.domElement.getBoundingClientRect();
+   if(!rect.width||!rect.height) return false;
+   pointer.x=((event.clientX-rect.left)/rect.width)*2-1;
+   pointer.y=-((event.clientY-rect.top)/rect.height)*2+1;
+   raycaster.setFromCamera(pointer,camera);
+   return true;
+}
+
+function candleHit(event) {
+   if(!candleGroup||!setSceneRay(event)) return false;
+   const candleMeshes=candleGroup.children.filter(child=>child.isMesh&&child.visible);
+   return raycaster.intersectObjects(candleMeshes,true).length>0;
+}
+
+function cakeHit(event) {
+   if(!setSceneRay(event)) return false;
+   const cakeMeshes=[];
+   if(wholeCakeGroup&&wholeCakeGroup.visible) cakeMeshes.push(...wholeCakeGroup.children.slice(2));
+   if(cutCakeGroup&&cutCakeGroup.visible) cakeMeshes.push(...cutCakeGroup.children.slice(2));
+   return raycaster.intersectObjects(cakeMeshes,true).length>0;
+}
+
+function handleCakePointerDown(event) {
+   if(candleHit(event)) {
+     if(candleLit) { event.preventDefault(); blowCandle(); }
+     cakeGestureStart=null;
+     return;
+   }
+   if(cakeHit(event)) {
+     event.preventDefault();
+     cakeGestureStart={x:event.clientX,y:event.clientY};
+     if(event.currentTarget.setPointerCapture) event.currentTarget.setPointerCapture(event.pointerId);
+   }
+}
+
+function handleCakePointerUp(event) {
+   if(!cakeGestureStart) return;
+   const start=cakeGestureStart;
+   cakeGestureStart=null;
+   const distance=Math.hypot(event.clientX-start.x,event.clientY-start.y);
+   if(distance>24||cakeHit(event)) {
+     event.preventDefault();
+     cutCake();
+   }
+}
+
+function updateCandleCursor(event) {
+   if(renderer) renderer.domElement.style.cursor=(candleHit(event)||cakeHit(event))?"pointer":"default";
+}
+function resize() {
+   if(!renderer||!camera||!cakeContainer) return;
+   const w=cakeContainer.clientWidth;
+   const h=cakeContainer.clientHeight;
+   if(!w||!h) return;
+   if(w===lastW&&h===lastH) return;
+   lastW=w; lastH=h;
+   camera.aspect=w/h;
+   /* taller box = more room, cake keeps the same on-screen size (no zoom) */
+   if(sliceBaseH) camera.fov=2*THREE.MathUtils.radToDeg(Math.atan(Math.tan(THREE.MathUtils.degToRad(baseFov)/2)*h/sliceBaseH));
+   camera.updateProjectionMatrix();
+   renderer.setSize(w,h);
+   /* redraw right away so the canvas never shows an empty frame while resizing */
+   renderer.render(scene,camera);
+}
+
+function smooth(t) { return t*t*(3-2*t); }
+
+/* ---------- candle blowing ---------- */
+
+function spawnSmoke() {
+   const now=performance.now();
+   for(let i=0;i<7;i++) {
+     const m=new THREE.Mesh(
+       new THREE.SphereGeometry(.05+Math.random()*.03,12,10),
+       new THREE.MeshBasicMaterial({color:0xd8d0dc,transparent:true,opacity:0})
+     );
+     m.position.set(0,2.1,0);
+     root.add(m);
+     smoke.push({
+       m,
+       born:now+i*130,
+       vx:(Math.random()-.5)*.00014,
+       vz:(Math.random()-.5)*.00014,
+       vy:.0004+Math.random()*.0002
+     });
+   }
+}
+
+function updateSmoke() {
+   const now=performance.now();
+   smoke=smoke.filter(s=>{
+     const age=now-s.born;
+     if(age<0) return true;
+     const life=age/2200;
+     if(life>=1) {
+       root.remove(s.m);
+       s.m.geometry.dispose();
+       s.m.material.dispose();
+       return false;
+     }
+     s.m.position.set(age*s.vx,2.12+age*s.vy,age*s.vz);
+     s.m.scale.setScalar(1+life*2.5);
+     s.m.material.opacity=.45*(1-life)*Math.min(1,life*6);
+     return true;
+   });
+}
+
+function blowCandle() {
+   if(!initialized||!candleLit||blowing||cutting) return;
+   blowing=true;
+
+   const blowBtn=document.getElementById("blowButton");
+   const cutBtn=document.getElementById("cutButton");
+   const status=document.getElementById("cakeStatus");
+
+   blowBtn.disabled=true;
+   status.textContent="Make a wish... 💨";
+
+   const start=performance.now();
+   const duration=1000;
+
+   function frame(now) {
+     const raw=Math.min((now-start)/duration,1);
+     flameLevel=1-smooth(raw);
+     flame.position.x=Math.sin(raw*38)*.04*(1-raw)+raw*.07;
+
+     if(raw<1) {
+       requestAnimationFrame(frame);
+     } else {
+       flameLevel=0;
+       flame.visible=false;
+       flameLight.intensity=0;
+       candleLit=false;
+       blowing=false;
+       spawnSmoke();
+
+       blowBtn.style.display="none";
+       cutBtn.style.display="inline-block";
+       status.textContent="Your wish is made! Now cut the cake 🎂";
+     }
+   }
+
+   requestAnimationFrame(frame);
+}
+
+/* ---------- knife / cutting ---------- */
+
+function pointAtRadius(angle,radius,y) {
+   return new THREE.Vector3(Math.sin(angle)*radius,y,Math.cos(angle)*radius);
+}
+
+function animateKnifeAlong(angle,fromRadius,toRadius,duration) {
+   return new Promise(resolve=>{
+     const startTime=performance.now();
+     knife.visible=true;
+
+     function frame(now) {
+       const raw=Math.min((now-startTime)/duration,1);
+       const t=smooth(raw);
+       const radius=THREE.MathUtils.lerp(fromRadius,toRadius,t);
+
+       knife.position.copy(pointAtRadius(angle,radius,1.75));
+       knife.rotation.set(0,angle,0);
+
+       const plunge=Math.sin(raw*Math.PI)*.23;
+       knife.position.y=1.76-plunge;
+
+       if(raw<1) requestAnimationFrame(frame);
+       else resolve();
+     }
+
+     requestAnimationFrame(frame);
+   });
+}
+
+function animateBottomCut() {
+   return new Promise(resolve=>{
+     const start=performance.now();
+     const duration=850;
+
+     function frame(now) {
+       const raw=Math.min((now-start)/duration,1);
+       const t=smooth(raw);
+       const a=THREE.MathUtils.lerp(-halfWedge,halfWedge,t);
+
+       knife.position.copy(pointAtRadius(a,1.22,.32));
+       knife.position.y=.35;
+       knife.rotation.set(Math.PI/2,a,0);
+
+       if(raw<1) requestAnimationFrame(frame);
+       else resolve();
+     }
+
+     requestAnimationFrame(frame);
+   });
+}
+
+function revealCutCake() {
+   if(!wholeCakeGroup||!cutCakeGroup||!sliceGroup) {
+     throw new Error("Cake cut geometry was not initialized.");
+   }
+   cutCakeGroup.visible=true;
+   sliceGroup.visible=true;
+   sliceGroup.position.set(0,0,0);
+   sliceGroup.rotation.set(0,0,0);
+   wholeCakeGroup.visible=false;
+}
+
+function parkKnife() {
+   return new Promise(resolve=>{
+     const start=performance.now();
+     const duration=520;
+     const from=knife.position.clone();
+     const to=new THREE.Vector3(-1.95,.38,1.35);
+     const fromRotation=knife.rotation.clone();
+     const toRotation=new THREE.Euler(-.12,-.62,Math.PI/2);
+
+     function frame(now) {
+       const raw=Math.min((now-start)/duration,1);
+       const t=smooth(raw);
+       knife.position.lerpVectors(from,to,t);
+       knife.rotation.set(
+         THREE.MathUtils.lerp(fromRotation.x,toRotation.x,t),
+         THREE.MathUtils.lerp(fromRotation.y,toRotation.y,t),
+         THREE.MathUtils.lerp(fromRotation.z,toRotation.z,t)
+       );
+       if(raw<1) requestAnimationFrame(frame);
+       else resolve();
+     }
+     knife.visible=true;
+     requestAnimationFrame(frame);
+   });
+}
+
+function removeSlice() {
+   return new Promise(resolve=>{
+      sliceBaseH=cakeContainer.clientHeight;
+      cakeContainer.classList.add("slice-away");
+      resize();
+
+     const start=performance.now();
+     const duration=1500;
+     const initial=new THREE.Vector3(0,0,0);
+     const final=new THREE.Vector3(.72,.04,1.48);
+
+     function frame(now) {
+       const raw=Math.min((now-start)/duration,1);
+       const t=smooth(raw);
+
+       sliceGroup.position.lerpVectors(initial,final,t);
+       sliceGroup.position.y=.04+Math.sin(t*Math.PI)*.18;
+       sliceGroup.rotation.y=-.12*t;
+
+       if(raw<1) requestAnimationFrame(frame);
+       else resolve();
+     }
+
+     requestAnimationFrame(frame);
+   });
+}
+
+async function cutCake() {
+   if(cutting||cutDone) return;
+
+   const status=document.getElementById("cakeStatus");
+
+   if(candleLit) {
+     status.textContent="Blow out the candle first 🕯️";
+     return;
+   }
+
+   if(!initialized||!renderer||!wholeCakeGroup||!cutCakeGroup||!sliceGroup) {
+     status.textContent="The cake is still getting ready. Please try again in a moment.";
+     return;
+   }
+
+   cutting=true;
+   root.rotation.set(0,0,0);
+
+   const button=document.getElementById("cutButton");
+   button.disabled=true;
+   button.textContent="Cutting the cake...";
+
+   try {
+     status.textContent="Making the first cut...";
+     await animateKnifeAlong(-halfWedge,R,.04,1250);
+
+     status.textContent="Making the second cut...";
+     await animateKnifeAlong(halfWedge,R,.04,1250);
+
+     status.textContent="Finishing the cut underneath...";
+     await animateBottomCut();
+
+     revealCutCake();
+     status.textContent="Lifting your slice out...";
+     await removeSlice();
+
+     status.textContent="Setting the knife aside...";
+     await parkKnife();
+
+     cutDone=true;
+     button.textContent="Enjoy your birthday!";
+     status.textContent="Your slice is served! A little surprise is waiting...";
+     setTimeout(()=>window.goToLetter(),1400);
+   } catch(error) {
+     console.error("Cake cutting animation failed:",error);
+     status.textContent="Something went wrong while cutting the cake. Please reload and try again.";
+     button.disabled=false;
+     button.textContent="✂ Try Again";
+     cutting=false;
+   }
+}
+
+function animate() {
+    const cakeStage=document.getElementById("stage3");
+    if(!renderer||document.hidden||!cakeStage?.classList.contains("active")){animationId=0;return;}
+    animationId=requestAnimationFrame(animate);
+
+   const elapsed=clock.getElapsedTime();
+
+   if(!cutting&&!cutDone) {
+     root.rotation.y=Math.sin(elapsed*.22)*.045;
+   }
+
+   if(flame&&flameLevel>.001) {
+     const flicker=1+Math.sin(elapsed*13)*.09+Math.sin(elapsed*21)*.045;
+     flame.scale.set(.68*flameLevel,1.6*flicker*flameLevel,.68*flameLevel);
+     if(flameLight) flameLight.intensity=(2.6+Math.sin(elapsed*17)*.45)*flameLevel;
+   }
+
+   updateSmoke();
+   renderer.render(scene,camera);
+}
+
+window.initCake=function() {
+   if(initialized) { resize(); if(!animationId&&!document.hidden) animationId=requestAnimationFrame(animate); return; }
+   initialized=true;
+   try {
+     initScene();
+   } catch(error) {
+     console.error(error);
+     initialized=false;
+     document.getElementById("cakeStatus").textContent=
+       "The 3D cake could not load. Please check your internet connection and reload.";
+   }
 };
+
+window.cutCake=cutCake;
+window.blowCandle=blowCandle;
+window.goToLetter=()=>window.goTo(4);
+
+document.addEventListener("visibilitychange",()=>{const cakeStage=document.getElementById("stage3");if(!document.hidden&&initialized&&cakeStage?.classList.contains("active")&&!animationId)animationId=requestAnimationFrame(animate);});
+
+window.addEventListener("beforeunload",()=>{
+   if(animationId) cancelAnimationFrame(animationId);
+   if(resizeObserver) resizeObserver.disconnect();
+   if(renderer) renderer.dispose();
+});
 </script>
 </body>
 </html>
