@@ -1375,5 +1375,198 @@ window.addEventListener("beforeunload",()=>{
    if(renderer) renderer.dispose();
 });
 </script>
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js";
+
+/* ====== APNI 21 PHOTOS YAHAN DAALO (2007 -> 2027) ====== */
+const PHOTOS = [
+  "", "", "", "", "", "", "",   // 2007-2013
+  "", "", "", "", "", "", "",   // 2014-2020
+  "", "", "", "", "", "", ""    // 2021-2027
+];
+/* ======================================================== */
+
+/* ---- self-contained setup: style + stage + trigger ---- */
+const st=document.createElement("style");
+st.textContent=`
+#stage5{position:fixed;inset:0;width:100%;z-index:50;padding:0;
+  background:radial-gradient(ellipse at 15% 15%,rgba(133,76,178,.27),transparent 42%),
+  radial-gradient(ellipse at 85% 75%,rgba(191,73,142,.2),transparent 42%),
+  linear-gradient(135deg,#100b1c 0%,#1b1029 48%,#100b1d 100%);}
+#journey3d{position:absolute;inset:0;overflow:hidden}
+#journey3d canvas{display:block;width:100%;height:100%}`;
+document.head.appendChild(st);
+
+const sec=document.createElement("section");
+sec.className="stage"; sec.id="stage5";
+sec.innerHTML='<div id="journey3d"></div>';
+document.querySelector("main.page").appendChild(sec);
+
+const origGoTo=window.goTo;
+window.goTo=function(n){
+  origGoTo(n);
+  if(n===5) setTimeout(()=>window.initJourney(),100);
+};
+
+let triggered=false;
+const sign=document.getElementById("letterSignoff");
+new MutationObserver(()=>{
+  if(!triggered&&sign.classList.contains("show")){
+    triggered=true;
+    setTimeout(()=>window.goTo(5),7000);   // letter ke 7 sec baad
+  }
+}).observe(sign,{attributes:true,attributeFilter:["class"]});
+
+/* ---- journey ---- */
+const N=21, DX=10000, DY=6500, AMP=DY/2, FOV=50;
+const FW=5600, FH=4200;
+const MOVE=6.5, DWELL=2.4, FIRST=3;
+const ny=i=>i%2===0?AMP:-AMP;
+const node=i=>new THREE.Vector3(i*DX,ny(i),0);
+const pp=(i,s)=>new THREE.Vector3(i*DX+s*DX, ny(i)+(ny(i+1)-ny(i))*(1-Math.cos(Math.PI*s))/2, 0);
+
+let built=false, renderer, scene, camera, camD=7000, raf=0, last=0;
+let seg=0, phase="dwell", tm=0;
+
+function makePhotoTex(year,src){
+  const c=document.createElement("canvas"); c.width=1400; c.height=1050;
+  const g=c.getContext("2d");
+  const gr=g.createLinearGradient(0,0,1400,1050);
+  gr.addColorStop(0,"#ff9bce"); gr.addColorStop(1,"#b69aff");
+  g.fillStyle=gr; g.fillRect(0,0,1400,1050);
+  g.fillStyle="#fff8ff"; g.textAlign="center";
+  g.font="700 300px Overpass, sans-serif"; g.fillText(year,700,560);
+  g.font="130px sans-serif"; g.fillText("💖",700,780);
+  const t=new THREE.CanvasTexture(c);
+  t.colorSpace=THREE.SRGBColorSpace; t.anisotropy=4;
+  if(src){
+    const im=new Image(); im.crossOrigin="anonymous";
+    im.onload=()=>{
+      const r=Math.max(1400/im.width,1050/im.height), w=im.width*r, h=im.height*r;
+      g.drawImage(im,(1400-w)/2,(1050-h)/2,w,h); t.needsUpdate=true;
+    };
+    im.src=src;
+  }
+  return t;
+}
+
+function makeLabelTex(text){
+  const c=document.createElement("canvas"); c.width=800; c.height=240;
+  const g=c.getContext("2d");
+  const gr=g.createLinearGradient(0,0,800,0);
+  gr.addColorStop(0,"#d95b9f"); gr.addColorStop(1,"#9869d9");
+  g.fillStyle=gr; g.beginPath();
+  if(g.roundRect) g.roundRect(10,10,780,220,110); else g.rect(10,10,780,220);
+  g.fill();
+  g.strokeStyle="rgba(255,255,255,.4)"; g.lineWidth=5; g.stroke();
+  g.fillStyle="#fff8ff"; g.textAlign="center"; g.textBaseline="middle";
+  g.font='140px Mogra, Overpass, sans-serif'; g.fillText(text,400,128);
+  const t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace; return t;
+}
+
+function build(){
+  const box=document.getElementById("journey3d");
+  scene=new THREE.Scene();
+  scene.fog=new THREE.Fog(0x1b1029,25000,120000);
+  camera=new THREE.PerspectiveCamera(FOV,1,100,300000);
+  renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.5));
+  renderer.outputColorSpace=THREE.SRGBColorSpace;
+  box.appendChild(renderer.domElement);
+
+  const pts=[];
+  for(let i=0;i<N-1;i++){
+    for(let k=0;k<=40;k++){ if(k===40&&i<N-2) continue; pts.push(pp(i,k/40)); }
+  }
+  const curve=new THREE.CatmullRomCurve3(pts,false,"centripetal");
+  scene.add(new THREE.Mesh(
+    new THREE.TubeGeometry(curve,2400,75,8,false),
+    new THREE.MeshBasicMaterial({color:0xff83bd})));
+  scene.add(new THREE.Mesh(
+    new THREE.TubeGeometry(curve,1200,230,8,false),
+    new THREE.MeshBasicMaterial({color:0xb69aff,transparent:true,opacity:.16,depthWrite:false})));
+
+  for(let i=0;i<N;i++){
+    const p=node(i), year=2007+i;
+    const glow=new THREE.Mesh(new THREE.PlaneGeometry(FW+1100,FH+1100),
+      new THREE.MeshBasicMaterial({color:0xff83bd,transparent:true,opacity:.25,depthWrite:false}));
+    glow.position.set(p.x,p.y,-20); scene.add(glow);
+    const frame=new THREE.Mesh(new THREE.PlaneGeometry(FW+300,FH+300),
+      new THREE.MeshBasicMaterial({color:0xfff8ff}));
+    frame.position.set(p.x,p.y,-5); scene.add(frame);
+    const photo=new THREE.Mesh(new THREE.PlaneGeometry(FW,FH),
+      new THREE.MeshBasicMaterial({map:makePhotoTex(year,PHOTOS[i])}));
+    photo.position.set(p.x,p.y,5); scene.add(photo);
+    const label=new THREE.Mesh(new THREE.PlaneGeometry(2400,720),
+      new THREE.MeshBasicMaterial({map:makeLabelTex(String(year)),transparent:true}));
+    label.position.set(p.x,p.y-FH/2-650,10); scene.add(label);
+  }
+
+  const n=1100, arr=new Float32Array(n*3);
+  for(let i=0;i<n;i++){
+    arr[i*3]=Math.random()*(N-1)*DX+2000;
+    arr[i*3+1]=(Math.random()-.5)*26000;
+    arr[i*3+2]=-3000-Math.random()*26000;
+  }
+  const sg=new THREE.BufferGeometry();
+  sg.setAttribute("position",new THREE.BufferAttribute(arr,3));
+  scene.add(new THREE.Points(sg,new THREE.PointsMaterial({color:0xffd6e7,size:90,transparent:true,opacity:.8})));
+
+  addEventListener("resize",resize);
+  resize();
+}
+
+function resize(){
+  if(!renderer) return;
+  const w=innerWidth,h=innerHeight,a=w/h;
+  renderer.setSize(w,h);
+  camera.aspect=a;
+  const visH=Math.max(FH/0.8,FW/(0.88*a));
+  camD=visH/(2*Math.tan(THREE.MathUtils.degToRad(FOV/2)));
+  camera.updateProjectionMatrix();
+}
+
+const smoother=t=>t*t*t*(t*(6*t-15)+10);
+
+function step(dt){
+  tm+=dt;
+  if(phase==="dwell"){
+    if(seg>=N-1) return;
+    if(tm>=(seg===0?FIRST:DWELL)){phase="move";tm=0;}
+  } else if(tm>=MOVE){seg++;phase="dwell";tm=0;}
+}
+
+function placeCamera(){
+  let p,tilt=0;
+  if(phase==="dwell"||seg>=N-1){ p=node(seg); }
+  else{
+    const s=smoother(Math.min(tm/MOVE,1));
+    p=pp(seg,s);
+    const slope=((ny(seg+1)-ny(seg))*Math.PI/2*Math.sin(Math.PI*s))/DX;
+    tilt=-Math.atan(slope)*0.1;
+  }
+  camera.position.set(p.x,p.y,camD);
+  camera.lookAt(p.x,p.y,0);
+  camera.rotation.z=tilt;
+}
+
+function loop(now){
+  if(!sec.classList.contains("active")){raf=0;return;}
+  raf=requestAnimationFrame(loop);
+  const dt=Math.min((now-last)/1000||0,.05); last=now;
+  step(dt); placeCamera();
+  renderer.render(scene,camera);
+}
+
+window.initJourney=function(){
+  if(!built){
+    built=true;
+    (document.fonts&&document.fonts.load?document.fonts.load("140px Mogra"):Promise.resolve())
+      .catch(()=>{})
+      .then(()=>{ try{build();}catch(e){console.error(e);} })
+      .then(()=>{ last=performance.now(); if(!raf) raf=requestAnimationFrame(loop); });
+  } else if(!raf){ last=performance.now(); raf=requestAnimationFrame(loop); }
+};
+</script>
 </body>
 </html>
